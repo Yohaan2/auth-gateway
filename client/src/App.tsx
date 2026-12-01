@@ -82,6 +82,41 @@ function LoadingScreen({ message = "Iniciando sesión..." }: { message?: string 
   );
 }
 
+// ─── Sesión expirada → volver al login ────────────────────────────────────────
+
+const RELOGIN_KEY = "auth-manager:auto-relogin-at";
+const RELOGIN_COOLDOWN_MS = 15_000;
+
+/** Errores de Keycloak que significan "la sesión ya no existe": se resuelven con un login nuevo. */
+function isSessionExpiredError(error: Error & { source?: string }): boolean {
+  const msg = `${error.message} ${(error as { error?: string }).error ?? ""}`.toLowerCase();
+  return (
+    error.source === "renewSilent" ||
+    error.source === "signinSilent" ||
+    /not active|invalid_grant|session not active|session expired|login_required|token is expired|stale|no matching state/.test(msg)
+  );
+}
+
+/** Evita un bucle de redirecciones si Keycloak devuelve el mismo error justo después del login. */
+function canAutoRelogin(): boolean {
+  try {
+    const last = Number(sessionStorage.getItem(RELOGIN_KEY) ?? 0);
+    return Date.now() - last > RELOGIN_COOLDOWN_MS;
+  } catch {
+    return true;
+  }
+}
+
+async function relogin(auth: ReturnType<typeof useAuth>) {
+  try {
+    sessionStorage.setItem(RELOGIN_KEY, String(Date.now()));
+  } catch {
+    /* sin storage: igual redirigimos */
+  }
+  await auth.removeUser().catch(() => undefined);
+  await auth.signinRedirect();
+}
+
 // ─── App con auth ─────────────────────────────────────────────────────────────
 
 function AppContent() {
@@ -95,8 +130,21 @@ function AppContent() {
     }
   }, [auth.isLoading, auth.isAuthenticated, auth.activeNavigator, auth.error]);
 
+  // Sesión de Keycloak vencida o cerrada (p. ej. "Token is not active" al renovar
+  // el token): limpiar el usuario guardado y volver al login sin mostrar error.
+  const sessionExpired = !!auth.error && isSessionExpiredError(auth.error);
+  useEffect(() => {
+    if (sessionExpired && canAutoRelogin()) {
+      void relogin(auth);
+    }
+  }, [sessionExpired]);
+
   if (auth.isLoading || auth.activeNavigator) {
     return <LoadingScreen />;
+  }
+
+  if (sessionExpired && canAutoRelogin()) {
+    return <LoadingScreen message="Sesión expirada, redirigiendo al login..." />;
   }
 
   if (auth.error) {
@@ -106,7 +154,7 @@ function AppContent() {
           <p className="text-red-600 font-semibold mb-2">Error de autenticación</p>
           <p className="text-sm text-gray-500 mb-4">{auth.error.message}</p>
           <button
-            onClick={() => auth.signinRedirect()}
+            onClick={() => void relogin(auth)}
             className="w-full py-2.5 bg-indigo-600 text-white text-sm font-medium rounded-xl hover:bg-indigo-700"
           >
             Reintentar login
