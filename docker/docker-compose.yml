@@ -1,4 +1,17 @@
 services:
+  # Genera docker/generated/realm.json desde .env antes de Keycloak
+  realm-prepare:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.realm-prepare
+    container_name: auth-optrax-realm-prepare
+    volumes:
+      - ../.env:/env/.env:ro
+      - ./generated:/work/generated
+    restart: "no"
+    networks:
+      - optrax-network
+
   # ==========================================
   # BASE DE DATOS (POSTGRESQL)
   # ==========================================
@@ -34,12 +47,14 @@ services:
       KC_HTTP_ENABLED: "true"
       KC_HOSTNAME_STRICT: "true"
       KC_PROXY_HEADERS: "xforwarded"
-      KC_HOSTNAME: "https://auth.optrax.io/auth"
+      KC_HOSTNAME: ${KEYCLOAK_URL:-https://auth.optrax.io/auth}
       KC_HTTP_RELATIVE_PATH: "/auth"
       KC_DB: "postgres"
     depends_on:
       postgres:
         condition: service_healthy
+      realm-prepare:
+        condition: service_completed_successfully
     # No exponemos el puerto 8080 al exterior para obligar a usar el puerto 443 (HTTPS) de Nginx
     # Keycloak sigue siendo accesible internamente dentro de la red Docker en el puerto 8080
     volumes:
@@ -100,8 +115,13 @@ services:
     ports:
       - "80:80"
       - "443:443"
+    environment:
+      # nginx:alpine sustituye ${DOMAIN} en /etc/nginx/templates/*.template al arrancar.
+      # En main nginx/default.conf es fijo para auth.optrax.io; DOMAIN solo lo usa la plantilla
+      # HTTP de docker-compose.no-domain.yml (modo IP).
+      DOMAIN: ${DOMAIN:-_}
     volumes:
-      - ../nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - ../nginx/default.conf:/etc/nginx/templates/default.conf.template:ro
       - ./certs:/etc/nginx/certs:ro
     networks:
       - optrax-network

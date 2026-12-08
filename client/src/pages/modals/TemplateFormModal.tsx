@@ -45,6 +45,39 @@ export default function TemplateFormModal({ initial, onClose, onSaved }: Props) 
   });
 
   const [selectedRole, setSelectedRole] = useState("");
+  // Roles de módulo (cliente), p. ej. vstation → tab-mapa: un perfil puede combinar varios.
+  const kcClientsQ = useQuery({
+    queryKey: ["kc-clients-for-templates"],
+    queryFn: templatesApi.listKeycloakClients,
+    staleTime: 60_000,
+  });
+  // Módulos que forman parte de la plantilla (uno por tarjeta). Se inicializa con los
+  // módulos que ya tienen roles en la plantilla que se edita.
+  const [modules, setModules] = useState<string[]>(() =>
+    Array.from(new Set((initial?.roles ?? []).filter((r) => r.isClientRole && r.clientId).map((r) => r.clientId!))),
+  );
+  const clientName = (uuid: string) => {
+    const c = kcClientsQ.data?.find((x) => x.id === uuid);
+    return c ? (c.name ? `${c.name} (${c.clientId})` : c.clientId) : "Módulo";
+  };
+
+  const addModule = (uuid: string) => {
+    if (uuid && !modules.includes(uuid)) setModules((prev) => [...prev, uuid]);
+  };
+
+  const removeModule = (uuid: string) => {
+    setModules((prev) => prev.filter((m) => m !== uuid));
+    setRoles((prev) => prev.filter((r) => !(r.isClientRole && r.clientId === uuid)));
+  };
+
+  const toggleClientRole = (clientId: string, kr: { id: string; name: string }, checked: boolean) => {
+    setRoles((prev) => {
+      const has = prev.some((r) => r.isClientRole && r.clientId === clientId && r.roleName === kr.name);
+      if (checked && !has) return [...prev, { roleName: kr.name, roleId: kr.id, isClientRole: true, clientId }];
+      if (!checked && has) return prev.filter((r) => !(r.isClientRole && r.clientId === clientId && r.roleName === kr.name));
+      return prev;
+    });
+  };
   const [newClaim, setNewClaim] = useState({ claimKey: "", claimValue: "" });
   const [newPermission, setNewPermission] = useState<TemplatePermissionInput>({
     resource: "",
@@ -56,7 +89,7 @@ export default function TemplateFormModal({ initial, onClose, onSaved }: Props) 
   const addRole = () => {
     const kcRole = kcRolesQ.data?.find((r) => r.name === selectedRole);
     if (!kcRole) return;
-    if (roles.some((r) => r.roleName === kcRole.name)) {
+    if (roles.some((r) => !r.isClientRole && r.roleName === kcRole.name)) {
       toast.error("Ese rol ya fue agregado.");
       return;
     }
@@ -189,7 +222,7 @@ export default function TemplateFormModal({ initial, onClose, onSaved }: Props) 
                   className="flex-1 px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-400"
                 >
                   <option value="">
-                    {kcRolesQ.isLoading ? "Cargando roles de Keycloak..." : "Seleccionar rol de Keycloak..."}
+                    {kcRolesQ.isLoading ? "Cargando roles de Keycloak..." : "Seleccionar rol del realm..."}
                   </option>
                   {kcRolesQ.data?.map((r) => (
                     <option key={r.id} value={r.name}>
@@ -206,8 +239,9 @@ export default function TemplateFormModal({ initial, onClose, onSaved }: Props) 
                 </button>
               </div>
               <div className="space-y-1">
-                {roles.length === 0 && <p className="text-xs text-gray-400">Sin roles asociados.</p>}
-                {roles.map((r, idx) => (
+                <p className="text-xs font-medium text-gray-700">Roles del realm</p>
+                {roles.every((r) => r.isClientRole) && <p className="text-xs text-gray-400">Sin roles del realm.</p>}
+                {roles.map((r, idx) => r.isClientRole ? null : (
                   <div
                     key={`${r.roleName}-${idx}`}
                     className="flex items-center justify-between bg-gray-50 rounded-lg px-3 py-2 text-sm"
@@ -220,6 +254,37 @@ export default function TemplateFormModal({ initial, onClose, onSaved }: Props) 
                       <Trash2 size={14} />
                     </button>
                   </div>
+                ))}
+              </div>
+              <div className="rounded-lg border border-gray-200 dark:border-gray-700 p-3 space-y-2">
+                <p className="text-xs font-medium text-gray-700">
+                  Módulos de la plantilla: agrega todos los que necesites y marca sus roles
+                  (p. ej. vstation: <code>operator</code>, <code>tab-camaras</code>, <code>tab-mapa</code>)
+                </p>
+                <select
+                  value=""
+                  onChange={(e) => addModule(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                >
+                  <option value="">{kcClientsQ.isLoading ? "Cargando módulos..." : "+ Agregar módulo..."}</option>
+                  {kcClientsQ.data
+                    ?.filter((c) => !modules.includes(c.id))
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name ? `${c.name} (${c.clientId})` : c.clientId}
+                      </option>
+                    ))}
+                </select>
+                {modules.length === 0 && <p className="text-xs text-gray-400">Sin módulos agregados.</p>}
+                {modules.map((uuid) => (
+                  <ModuleRolesCard
+                    key={uuid}
+                    clientUuid={uuid}
+                    label={clientName(uuid)}
+                    selected={roles.filter((r) => r.isClientRole && r.clientId === uuid).map((r) => r.roleName)}
+                    onToggle={(kr, checked) => toggleClientRole(uuid, kr, checked)}
+                    onRemove={() => removeModule(uuid)}
+                  />
                 ))}
               </div>
             </div>
@@ -367,6 +432,63 @@ export default function TemplateFormModal({ initial, onClose, onSaved }: Props) 
           </button>
         </div>
       </div>
+    </div>
+  );
+}
+
+/** Tarjeta de un módulo de la plantilla: carga sus roles y permite marcarlos. */
+function ModuleRolesCard({
+  clientUuid,
+  label,
+  selected,
+  onToggle,
+  onRemove,
+}: {
+  clientUuid: string;
+  label: string;
+  selected: string[];
+  onToggle: (role: { id: string; name: string }, checked: boolean) => void;
+  onRemove: () => void;
+}) {
+  const rolesQ = useQuery({
+    queryKey: ["kc-client-roles-for-templates", clientUuid],
+    queryFn: () => templatesApi.listKeycloakClientRoles(clientUuid),
+    staleTime: 30_000,
+  });
+  const list = [...(rolesQ.data ?? [])].sort((a, b) => a.name.localeCompare(b.name));
+
+  return (
+    <div className="rounded-lg bg-gray-50 dark:bg-gray-800/50 px-3 py-2 space-y-1.5">
+      <div className="flex items-center justify-between">
+        <span className="text-xs font-medium text-indigo-600">
+          {label}
+          <span className="ml-1.5 text-gray-400 font-normal">
+            {selected.length === 0 ? "· sin roles marcados" : `· ${selected.length} rol(es)`}
+          </span>
+        </span>
+        <button onClick={onRemove} type="button" title="Quitar módulo" className="text-gray-400 hover:text-red-600">
+          <Trash2 size={14} />
+        </button>
+      </div>
+      {rolesQ.isLoading ? (
+        <p className="text-xs text-gray-400">Cargando roles del módulo...</p>
+      ) : list.length === 0 ? (
+        <p className="text-xs text-gray-400">Este módulo no tiene roles. Créalos en Módulos → Roles.</p>
+      ) : (
+        <div className="flex flex-wrap gap-x-4 gap-y-1.5 max-h-40 overflow-y-auto">
+          {list.map((r) => (
+            <label key={r.id} className="flex items-center gap-1.5 text-sm text-gray-700 cursor-pointer" title={r.description}>
+              <input
+                type="checkbox"
+                checked={selected.includes(r.name)}
+                onChange={(e) => onToggle(r, e.target.checked)}
+                className="w-4 h-4 rounded text-indigo-600"
+              />
+              {r.name}
+            </label>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
