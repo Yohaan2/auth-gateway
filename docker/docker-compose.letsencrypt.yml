@@ -1,0 +1,27 @@
+# Dominio + HTTPS con Let's Encrypt (en lugar de la CA interna de docker/certs).
+# Certificados en docker/certbot/conf; el servicio certbot los renueva y nginx se recarga cada 12 h.
+# Desde la raíz del repo:
+#   docker compose -p docker --env-file .env -f docker/docker-compose.yml \
+#     -f docker/docker-compose.letsencrypt.yml up -d --build
+# (`-p docker` mantiene el volumen docker_pgdata del despliegue de auth.optrax.io.)
+# Emisión inicial (con el stack arriba): docker compose ... run --rm --entrypoint \
+#   "certbot certonly --webroot -w /var/www/certbot -d $DOMAIN" certbot
+services:
+  nginx:
+    volumes: !override
+      - ../nginx/default.letsencrypt.conf:/etc/nginx/templates/default.conf.template:ro
+      - ./certbot/conf:/etc/letsencrypt:ro
+      - ./certbot/www:/var/www/certbot:ro
+    command: ["/bin/sh", "-c", "while :; do sleep 12h; nginx -s reload; done & exec /docker-entrypoint.sh nginx -g 'daemon off;'"]
+    entrypoint: []
+
+  certbot:
+    image: certbot/certbot:latest
+    container_name: auth-optrax-certbot
+    restart: unless-stopped
+    volumes:
+      - ./certbot/conf:/etc/letsencrypt
+      - ./certbot/www:/var/www/certbot
+    entrypoint: ["/bin/sh", "-c", "trap exit TERM; while :; do certbot renew --webroot -w /var/www/certbot; sleep 12h & wait $${!}; done"]
+    networks:
+      - optrax-network

@@ -44,3 +44,5 @@ docker/certs/*
 docker/generated/
 docker/smoke/
 docker/local/
+# Certificados de Let's Encrypt (docker/docker-compose.letsencrypt.yml)
+docker/certbot/
