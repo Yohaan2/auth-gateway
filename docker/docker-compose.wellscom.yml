@@ -1,0 +1,8 @@
+# Demo Wellscom (VM Azure, solo IP): auth-gateway comparte la VM con vstation, Vault, livekit y mediamtx.
+# Se aplica sobre el modo sin dominio (desde la raíz del repo):
+#   docker compose -p auth-gateway --env-file .env -f docker/docker-compose.yml \
+#     -f docker/docker-compose.no-domain.yml -f docker/docker-compose.wellscom.yml up -d --build
+services:
+  # Sin restart, Keycloak no vuelve tras reiniciar Docker o la VM.
+  keycloak:
+    restart: unless-stopped
