@@ -1,0 +1,22 @@
+# Override para auth-gateway detrás de un proxy TLS (Caddy) en la misma VM: demo Wellscom.
+# Caddy termina HTTPS para DOMAIN (ec.auth.optrax.io) y reenvía a este nginx en el puerto 8090 del host.
+# Desde la raíz del repo:
+#   docker compose -p auth-gateway --env-file .env -f docker/docker-compose.yml \
+#     -f docker/docker-compose.caddy.yml -f docker/docker-compose.wellscom.yml up -d --build
+# .env: APP_URL / FRONTEND_URL = https://DOMAIN, KEYCLOAK_URL / VITE_KEYCLOAK_URL = https://DOMAIN/auth.
+services:
+  keycloak:
+    environment:
+      # KC_HOSTNAME (= KEYCLOAK_URL, https) fija issuer y URLs públicas aunque se entre por la IP privada.
+      KC_HOSTNAME_STRICT: "true"
+
+  app:
+    environment:
+      KEYCLOAK_ALLOWED_CLIENT_IDS: ${KEYCLOAK_ALLOWED_CLIENT_IDS:-optrax-frontend}
+
+  nginx:
+    # 80/443 públicos son de Caddy; 8090 lo usan Caddy (127.0.0.1) y vstation/Vault (IP privada).
+    ports: !override
+      - "8090:80"
+    volumes: !override
+      - ../nginx/default.caddy.conf:/etc/nginx/templates/default.conf.template:ro
